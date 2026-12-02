@@ -9,7 +9,7 @@ Use Python 3.11 or later on Linux or macOS. Build and activate MEGAlib with Cosi
 ```sh
 python -m pip install -e '.[examples,test]'
 gdt-response-creator docs/examples/example.yaml zenith --direction 0 90 --seed 42
-gdt-response-creator docs/examples/example.yaml all-sky --nside 1 --workers 2 --seed 42
+gdt-response-creator docs/examples/example.yaml sky-nside-2 --nside 2 --workers 2 --seed 42
 ```
 
 The angles are spacecraft azimuth and elevation in degrees. Use `--pixels 0 1 2` for a partition and repeat the full-grid command to assemble completed partitions. The seed identifies independent streams per pixel. File locks and atomic directory publication allow concurrent partitions and restarts. A completed direction can be reused with identical inputs. Use a new output directory after changing configuration, geometry, or the underlying simulator/calibration version. Use `--keep-events` for single-direction simulations to retain the raw Cosima output. Each completed direction retains the source file and simulator log.
