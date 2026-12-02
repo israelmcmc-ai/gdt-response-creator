@@ -1,0 +1,11 @@
+geometry: geometry/BurstCube.geo.setup
+triggers: 300
+photon_edges_kev: [30, 60, 120, 240, 480, 960]
+spectrum:
+  model: PowerLaw
+  parameters: [0.01, -1.0, 100]
+detectors:
+  SQD0: {channels_kev: [10, 30, 60, 120, 240, 480, 960]}
+  SQD1: {channels_kev: [10, 30, 60, 120, 240, 480, 960]}
+  SQD2: {channels_kev: [10, 30, 60, 120, 240, 480, 960]}
+  SQD3: {channels_kev: [10, 30, 60, 120, 240, 480, 960]}

@@ -1,0 +1,72 @@
+# Dummy BurstCube geometry for testing purposes
+
+Include Materials.geo
+
+SurroundingSphere 50.0 0.0 0.0 0.0 50.0
+
+# The Mother Volume of the entire cubesat:
+Volume WorldVolume
+WorldVolume.Material Vacuum
+WorldVolume.Visibility 1
+WorldVolume.Color 0
+WorldVolume.Shape BRIK 1000. 1000. 1000.
+WorldVolume.Mother 0
+
+# This is the detector head
+# Four Single Quarter Detectors (SQD)
+
+Constant dxCyl 4.91
+
+For i 4 0 1
+
+    Volume CsI_$i
+    CsI_$i.Material CsI
+    CsI_$i.Visibility 1
+    CsI_$i.Color 2
+    CsI_$i.Shape TUBS 0. 4.55 1.0  0. 360. 
+    CsI_$i.Mother WorldVolume
+
+    CsI_$i.Rotation -45 0 {-45 + $i*90}
+
+    If {$i == 0}
+       CsI_$i Position dxCyl dxCyl 0.
+    EndIf
+
+    If {$i == 1}
+       CsI_$i Position -dxCyl dxCyl 0.
+    EndIf
+
+    If {$i == 2}
+       CsI_$i Position -dxCyl -dxCyl 0.
+    EndIf
+
+    If {$i == 3}
+       CsI_$i Position dxCyl -dxCyl 0.
+    EndIf
+
+
+    # Make it sensitive
+    Scintillator SQD$i
+    SQD$i.SensitiveVolume CsI_$i
+    SQD$i.DetectorVolume CsI_$i
+    SQD$i.NoiseThreshold   5 
+    SQD$i.TriggerThreshold   10
+    SQD$i.EnergyResolution Ideal
+
+    # Trigger
+    Trigger SQD$i_trigger
+    SQD$i_trigger.Veto false
+    SQD$i_trigger.TriggerByDetector true
+    SQD$i_trigger.Detector SQD$i 1
+
+Done
+
+# This chunk represents the mass of the spacecraft
+Volume Spacecraft
+Spacecraft.Material Aluminium
+Spacecraft.Shape BOX 0.5 5. 5.
+Spacecraft.Position 12. -5. 0.
+Spacecraft.Color 6
+Spacecraft.Visibility 1
+Spacecraft.Mother WorldVolume
+

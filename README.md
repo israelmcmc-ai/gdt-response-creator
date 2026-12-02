@@ -1,2 +1,50 @@
 # gdt-response-creator
-Create an instrument response from MEGAlib simulations. Refactoring from https://gitlab.com/burstcube/bc-tools
+
+Create far-field gamma-ray detector response matrices from Geomega instrument geometry and Cosima Monte Carlo events. The generator accepts a spacecraft direction or a HEALPix grid and writes effective area in cm². Instrument geometry, detector IDs, calibration, and energy edges come from the configuration.
+
+## Install and run
+
+Use Python 3.11 or later on Linux or macOS. Build and activate MEGAlib with Cosima, Geant4 data, ROOT, and PyROOT available to the same Python interpreter. Check that `cosima --help` and `python -c 'import ROOT'` succeed. Installing this checkout selects the coordinated GDT response branch until a released version includes the new InstrumentResponse API.
+
+```sh
+python -m pip install -e '.[examples,test]'
+gdt-response-creator docs/examples/example.yaml zenith --direction 0 90 --seed 42
+gdt-response-creator docs/examples/example.yaml all-sky --nside 1 --workers 2 --seed 42
+```
+
+The angles are spacecraft azimuth and elevation in degrees. Use `--pixels 0 1 2` for a partition and repeat the full-grid command to assemble completed partitions. The seed identifies independent streams per pixel. File locks and atomic directory publication allow concurrent partitions and restarts. A completed direction can be reused with identical inputs. Use a new output directory after changing configuration, geometry, or the underlying simulator/calibration version. Use `--keep-events` for single-direction simulations to retain the raw Cosima output. Each completed direction retains the source file and simulator log.
+
+Open [the creator notebook](docs/examples/create_response.ipynb) from its directory for a complete example using the four-scintillator bc-tools **test geometry**. It runs the simulation, plots full and peak-absorption effective area, then opens and folds an all-sky catalog through GDT.
+
+## Simulation inputs and calibration
+
+[yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The simulated flux integrated over each incident bin is computed with the corresponding GDT spectral function.
+
+| Source | Parameters, in order |
+| --- | --- |
+| PowerLaw | Amplitude, photon index, pivot energy |
+| Band | Amplitude, peak energy, low index, high index, pivot energy |
+| Comptonized | Amplitude, peak energy, index, pivot energy |
+| Mono | Line energy, integrated photon flux in ph cm⁻² s⁻¹ |
+
+For Band, Cosima expects the exponential scale E₀ = Epeak / (2 + alpha), negative indices with beta below alpha, and Emin < E₀ ≤ Emax. The generator converts the GDT parameters before writing the source file. For Mono, unilluminated response rows are zero.
+
+By default the MEGAlib reader applies detector noise defined in the geometry. Set `geometry_noise: false` to use original hit energies. Each detector may also define an ordered `effects` list. An efficiency curve accepts or rejects hits by linear interpolation with constant endpoint extrapolation. Resolution draws a Gaussian deviate with relative FWHM equal to the square root of the sum of cᵢ² / Eᶦ, with E in keV. Choose the two calibration stages according to the instrument model.
+
+```yaml
+effects:
+  - {type: efficiency, energy_kev: [10, 100], probability: [0.6, 0.9]}
+  - {type: resolution, coefficients: [0.03, 0.8]}
+```
+
+## Products and normalization
+
+A direction contains histpy HDF5 files `drm.h5` and `drm_peak.h5`, with one named histogram per configured detector and axes `energy` and `channels`. The full histogram weights each retained hit by 1 divided by the event's number of readout hits, including hits in other detectors. Peak selection uses the original deposit before energy smearing, within 1% plus 0.01 keV of the incident energy. Recorded energies above the final edge go in the highest channel. Sub-threshold energies are discarded. Each incident-energy row is divided by the simulated photon flux in that bin times the simulation duration. Histpy stores the sum of squared weights scaled by the square of this factor in cm⁴.
+
+The full-sky products under `catalog/` are `irf.h5` and `irf_peak.h5`. GDT's `InstrumentResponse` writer assembles them in HEALPix order from the completed directions. Open them in a core-only environment with `InstrumentResponse.open(path)`.
+
+## Verification and provenance
+
+Run `python -m pytest` for the scientific and restart tests. The native stream test activates when MEGAlib and PyROOT are available. Its 30 recorded triggers were generated in the example geometry with seed 42, the supplied power law, and a spacecraft-zenith beam. The notebook exercises the complete live simulation.
+
+The method and example geometry originate in [bc-tools](https://gitlab.com/burstcube/bc-tools/-/tree/c849285aca3dbc3788879d4c03a2d9852fca82b2). See [LICENSE](LICENSE).
