@@ -53,11 +53,18 @@ def test_continuum_shape_and_bin_integrals(model, parameters, expected):
     assert_allclose(flux.to_value(1 / (u.cm**2 * u.s)), expected_flux, rtol=3e-6)
 
 
-def test_mono_at_interior_edge():
-    text, flux = source_spectrum({"model": "Mono", "parameters": [50, 7]},
-                                 [20, 50, 100] * u.keV)
-    assert text == "Mono 50.0"
-    assert_allclose(flux.value, [0, 7])
+@pytest.mark.parametrize("line,expected", [(20, [7, 0]), (35, [7, 0]), (50, [0, 7])])
+def test_mono_source_preserves_energy_first_yaml(line, expected):
+    text, flux = source_spectrum({"model": "Mono", "parameters": [line, 7]},
+                                 [0.02, 0.05, 0.10] * u.MeV)
+    assert text == f"Mono {float(line)}"
+    assert_allclose(flux.to_value(1 / (u.cm**2 * u.s)), expected)
+
+
+@pytest.mark.parametrize("params", [[19, 7], [100, 7], [80, 0]])
+def test_mono_source_requires_illuminated_bin(params):
+    with pytest.raises(ValueError, match="positive flux and energy inside"):
+        source_spectrum({"model": "Mono", "parameters": params}, [20, 50, 100] * u.keV)
 
 
 def test_weighting_overflow_photopeak_and_variance():

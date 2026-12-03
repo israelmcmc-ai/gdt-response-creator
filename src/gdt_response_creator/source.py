@@ -3,7 +3,7 @@ from pathlib import Path
 
 import astropy.units as u
 import numpy as np
-from gdt.core.spectra.functions import Band, Comptonized, PowerLaw
+from gdt.core.spectra.functions import Band, Comptonized, Mono, PowerLaw
 
 
 def source_spectrum(specification, energy):
@@ -22,8 +22,10 @@ def source_spectrum(specification, energy):
         line, total_flux = params
         if not low <= line < high or total_flux <= 0:
             raise ValueError("Mono needs a positive flux and energy inside the photon bins")
-        flux = np.zeros(len(edges) - 1)
-        flux[np.searchsorted(edges, line, side="right") - 1] = total_flux
+        # YAML and Cosima identify the energy first. GDT line models take
+        # integrated photon flux first, followed by line energy.
+        model = Mono()
+        params = [total_flux, line]
         tokens = ("Mono", line)
     else:
         models = {"PowerLaw": PowerLaw, "Band": Band, "Comptonized": Comptonized}
@@ -46,7 +48,7 @@ def source_spectrum(specification, energy):
                 tokens = ("BandFunction", low, high, alpha, beta, e0)
             else:
                 tokens = ("Comptonized", low, high, alpha, peak)
-        flux = np.array([model.integrate(params, (a, b)) for a, b in zip(edges[:-1], edges[1:])])
+    flux = np.array([model.integrate(params, (a, b)) for a, b in zip(edges[:-1], edges[1:])])
     if not np.all(np.isfinite(flux)) or not np.any(flux > 0):
         raise ValueError("The incident spectrum must have finite positive integrated flux")
     return " ".join(map(str, tokens)), flux / (u.cm**2 * u.s)

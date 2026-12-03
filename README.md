@@ -18,7 +18,7 @@ Open [the creator notebook](docs/examples/create_response.ipynb) from its direct
 
 ## Simulation inputs and calibration
 
-[yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The creator uses the analytic GDT photon integral of each continuum model to normalize each incident-energy bin. The per-bin flux values are part of the restart signature. Use a fresh output directory for products generated with the previous numerical integrals.
+[yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The creator uses the GDT photon integral of each source model to normalize each incident-energy bin. The per-bin flux values are part of the restart signature. Use a fresh output directory for products generated with the previous numerical integrals.
 
 | Source | Parameters, in order |
 | --- | --- |
@@ -27,7 +27,16 @@ Open [the creator notebook](docs/examples/create_response.ipynb) from its direct
 | Comptonized | Amplitude, peak energy, index, pivot energy |
 | Mono | Line energy, integrated photon flux in ph cm⁻² s⁻¹ |
 
-For Band, Cosima expects the exponential scale E₀ = Epeak / (2 + alpha), negative indices with beta below alpha, and Emin < E₀ ≤ Emax. The generator converts the GDT parameters before writing the source file. For Mono, unilluminated response rows are zero.
+For Band, Cosima expects the exponential scale E₀ = Epeak / (2 + alpha), negative indices with beta below alpha, and Emin < E₀ ≤ Emax. The generator converts the GDT parameters before writing the source file. A monoenergetic source illuminates one incident-energy row. The creator uses GDT’s `Mono` model to put the full photon flux in the bin that includes the line energy at its lower edge and excludes it at its upper edge. Unilluminated response rows are zero.
+
+For example, these overrides simulate a 120 keV line at 7 photons cm⁻² s⁻¹ in the example geometry. With the supplied energy edges, the populated row covers 120 to 240 keV.
+
+```sh
+gdt-response-creator docs/examples/example.yaml line-120 --direction 0 90 --seed 42 \
+  --override 'spectrum:model=Mono' --override 'spectrum:parameters=[120, 7]'
+```
+
+The creator keeps the YAML order `[energy, flux]`. When calling GDT directly, pass `[flux, energy]`, for example `Mono().integrate([7, 120], (120, 240))`.
 
 By default the MEGAlib reader applies detector noise defined in the geometry. Set `geometry_noise: false` to use original hit energies. Each detector may also define an ordered `effects` list. An efficiency curve accepts or rejects hits by linear interpolation with constant endpoint extrapolation. Resolution draws a Gaussian deviate with relative FWHM equal to the square root of the sum of cᵢ² / Eᶦ, with E in keV. Choose the two calibration stages according to the instrument model.
 
