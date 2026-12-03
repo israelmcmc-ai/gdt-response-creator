@@ -18,7 +18,7 @@ Open [the creator notebook](docs/examples/create_response.ipynb) from its direct
 
 ## Simulation inputs and calibration
 
-[yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The simulated flux integrated over each incident bin is computed with the corresponding GDT spectral function.
+[yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The creator uses the analytic GDT photon integral of each continuum model to normalize each incident-energy bin. The per-bin flux values are part of the restart signature. Use a fresh output directory for products generated with the previous numerical integrals.
 
 | Source | Parameters, in order |
 | --- | --- |

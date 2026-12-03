@@ -124,6 +124,16 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
         assert_allclose(response.get_drm("SQD0", pix=3).matrix,
                         Histogram.open(tmp_path / "grid/pixel-3/drm.h5", name="SQD0").contents.value)
 
+    # A changed bin integral invalidates old products even with the same YAML.
+    def revised_integral(specification, energy):
+        tokens, flux = source_spectrum(specification, energy)
+        return tokens, 1.001 * flux
+
+    monkeypatch.setattr(generator, "source_spectrum", revised_integral)
+    with pytest.raises(FileExistsError):
+        generate_sky(config, tmp_path / "grid", nside=1)
+    assert len(source_files) == 13
+
 
 def test_partial_run_never_marked_complete(tmp_path, monkeypatch):
     import gdt_response_creator.generator as generator

@@ -73,9 +73,11 @@ def _geometry_digest(geometry):
     return digest.hexdigest()
 
 
-def _signature(config, geometry, **parameters):
+def _signature(config, geometry, flux, **parameters):
+    # The GDT spectrum implementation can change between resumptions. These
+    # are the actual per-bin fluxes used to normalize the simulated counts.
     data = {"config": config.dump(sort_keys=True), "geometry_sha256": _geometry_digest(geometry),
-            "version": 1, **parameters}
+            "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "version": 2, **parameters}
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -121,7 +123,7 @@ def generate_direction(config, output, direction, *, seed=1, keep_events=False):
     geometry, energy, detectors = _setup(config)
     spectrum, flux = source_spectrum(config["spectrum"], energy)
     products = ["drm.h5", "drm_peak.h5"]
-    signature = _signature(config, geometry, seed=int(seed), longitude=direction.lon.rad,
+    signature = _signature(config, geometry, flux, seed=int(seed), longitude=direction.lon.rad,
                            latitude=direction.lat.rad, keep_events=keep_events)
     with _destination(output, signature, products) as work:
         if work is None:
@@ -187,8 +189,9 @@ def generate_sky(config, output, *, nside, pixels=None, workers=1, seed=1, order
     if pixels is not None:
         return output
     from gdt.core.response import InstrumentResponse
-    geometry = config.absolute_path(config["geometry"])
-    signature = _signature(config, geometry, nside=nside, seed=seed, ordering=ordering)
+    geometry, energy, _ = _setup(config)
+    _, flux = source_spectrum(config["spectrum"], energy)
+    signature = _signature(config, geometry, flux, nside=nside, seed=seed, ordering=ordering)
     catalog = output / "catalog"
     with _destination(catalog, signature, ("irf.h5", "irf_peak.h5")) as work:
         if work:
