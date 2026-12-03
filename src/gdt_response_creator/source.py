@@ -5,12 +5,23 @@ import astropy.units as u
 import numpy as np
 from gdt.core.spectra.functions import Band, Comptonized, Mono, PowerLaw
 
+__all__ = ["source_spectrum", "write_source"]
+
 
 def source_spectrum(specification, energy):
-    """Return Cosima spectrum tokens and integrated photon flux per incident bin.
+    """Translate a configured GDT spectrum into Cosima source parameters.
 
-    The continuum parameters are full GDT parameter vectors (including pivot).
-    Mono specifies the line energy in keV and its integrated flux in ph/cm²/s.
+    Args:
+        specification (dict): The YAML ``spectrum`` mapping with ``model`` and
+            ``parameters``. PowerLaw, Band and Comptonized use full GDT model
+            vectors including the pivot energy. Mono uses line energy in keV
+            followed by integrated flux in photons cm⁻² s⁻¹.
+        energy (astropy.units.Quantity): Increasing incident photon bin edges
+            in energy units convertible to keV.
+
+    Returns:
+        tuple: The Cosima spectrum directive value (str) and a one-dimensional
+        Astropy quantity of integrated photon fluxes, one per bin, in cm⁻² s⁻¹.
     """
     model_name = specification["model"]
     params = np.asarray(specification["parameters"], dtype=float)
@@ -55,7 +66,18 @@ def source_spectrum(specification, energy):
 
 
 def write_source(path, geometry, triggers, direction, spectrum, flux):
-    """Write a Cosima input using a spacecraft-frame unit-spherical direction."""
+    """Write a Cosima source file for a far-field photon beam.
+
+    Args:
+        path (str or pathlib.Path): Destination source file.
+        geometry (str or pathlib.Path): Geomega setup path accessible to Cosima.
+        triggers (int): Requested number of triggered simulation events.
+        direction (astropy.coordinates.UnitSphericalRepresentation): Source
+            longitude (azimuth) and latitude (elevation) in spacecraft axes.
+        spectrum (str): Spectrum directive value from :func:`source_spectrum`.
+        flux (astropy.units.Quantity): Integrated incident flux per photon bin
+            in cm⁻² s⁻¹. The Cosima source is normalized to its sum.
+    """
     zenith = 90.0 - direction.lat.to_value(u.deg)
     azimuth = direction.lon.wrap_at(360 * u.deg).to_value(u.deg)
     total_flux = flux.sum().to_value(1 / (u.cm**2 * u.s))

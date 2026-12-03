@@ -21,9 +21,22 @@ from yayc import Configurator
 from .events import accumulate, open_simulation
 from .source import source_spectrum, write_source
 
+__all__ = ["generate_direction", "generate_sky", "load_config"]
+
 
 def load_config(filename, overrides=()):
-    """Open a yayc YAML file and apply optional 'key = value' overrides."""
+    """Read a Cosima response configuration and apply overrides in order.
+
+    Args:
+        filename (str or pathlib.Path): YAML configuration file. Relative
+            geometry paths are resolved against its parent directory.
+        overrides (iterable of str, optional): yayc assignments such as
+            ``'triggers=300'`` or ``'spectrum:parameters=[0.01, -1, 100]'``.
+
+    Returns:
+        yayc.Configurator: Configuration accepted by :func:`generate_direction`
+        and :func:`generate_sky`.
+    """
     config = Configurator.open(filename)
     for value in overrides:
         config.override(value)
@@ -103,11 +116,30 @@ def _destination(path, signature, products):
 
 
 def generate_direction(config, output, direction, *, seed=1, keep_events=False):
-    """Generate drm.h5 and drm_peak.h5 in output (a new or completed directory).
+    """Simulate a far-field source and write response matrices for one direction.
 
-    direction is an Astropy UnitSphericalRepresentation in spacecraft axes:
-    longitude is azimuth, latitude is elevation. A positive seed controls both
-    the independent Cosima stream and detector effects. Return the output path.
+    Args:
+        config (yayc.Configurator): Simulation settings from :func:`load_config`.
+        output (str or pathlib.Path): Directory for this direction. A completed
+            simulation with matching inputs can be reused.
+        direction (UnitSphericalRepresentation or SkyCoord): Scalar Astropy
+            source direction in spacecraft axes. Longitude is azimuth and
+            latitude is elevation. A SkyCoord must use GDT's SpacecraftFrame
+            and have no physical distance.
+        seed (int, optional): Random seed for Cosima and detector effects,
+            from 1 through 2³¹ − 1. Default is 1.
+        keep_events (bool, optional): Retain the native Cosima event file
+            alongside the products. Default is False.
+
+    Returns:
+        pathlib.Path: Directory containing ``drm.h5`` (full response) and
+        ``drm_peak.h5`` (photopeak response). Each file stores a histpy
+        histogram per detector, with area in cm² and both energy axes in keV.
+
+    Raises:
+        FileExistsError: The output directory contains incomplete products
+            or products generated with different inputs.
+        RuntimeError: Cosima failed or did not produce one simulation file.
     """
     if not isinstance(direction, UnitSphericalRepresentation):
         from gdt.core.coords import SpacecraftFrame
@@ -163,11 +195,32 @@ def _pixel_job(pixel, *, config, output, nside, seed, ordering):
 
 
 def generate_sky(config, output, *, nside, pixels=None, workers=1, seed=1, ordering="ring"):
-    """Simulate all or selected HEALPix pixels and assemble complete grids.
+    """Simulate HEALPix pixel centers in the spacecraft frame.
 
-    For a partition, supply a sequence of pixel indices. Run with pixels=None
-    to reuse all finished partitions and write catalog/{irf.h5,irf_peak.h5}.
-    Returns the partition's directory or (for a full grid) the catalog directory.
+    Args:
+        config (yayc.Configurator): Simulation settings from :func:`load_config`.
+        output (str or pathlib.Path): Parent directory for pixel simulations
+            and the assembled catalog.
+        nside (int): HEALPix resolution. There are ``12 * nside**2`` directions.
+        pixels (iterable of int, optional): Zero-based pixel indices in the
+            selected ordering. Omit to simulate all pixels, reuse completed
+            partitions, and assemble the two catalogs.
+        workers (int, optional): Number of parallel simulation processes.
+            Default is 1.
+        seed (int, optional): Positive master seed. Each pixel gets a
+            reproducible stream independent of partitioning and worker count.
+        ordering (str, optional): HEALPix pixel ordering, ``'ring'`` (default)
+            or ``'nested'``.
+
+    Returns:
+        pathlib.Path: With ``pixels`` supplied, the parent output directory.
+        For a full sky, the ``catalog`` subdirectory containing ``irf.h5``
+        (full response) and ``irf_peak.h5`` (photopeak response). Read either
+        file with :meth:`gdt.core.response.InstrumentResponse.open`.
+
+    Raises:
+        FileExistsError: An existing pixel or catalog has incomplete products
+            or was generated with different inputs.
     """
     if ordering not in ("ring", "nested") or not hp.isnsideok(nside, nest=ordering == "nested"):
         raise ValueError("Specify a valid nside and ring or nested ordering")

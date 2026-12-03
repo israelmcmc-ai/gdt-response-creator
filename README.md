@@ -16,6 +16,58 @@ The angles are spacecraft azimuth and elevation in degrees. Use `--pixels 0 1 2`
 
 Open [the creator notebook](docs/examples/create_response.ipynb) from its directory for a complete example using the four-scintillator bc-tools **test geometry**. It runs the simulation, plots full and peak-absorption effective area, then opens and folds an all-sky catalog through GDT.
 
+## Use the Python API
+
+From the checkout root, load the same YAML used by the CLI. One call simulates photons arriving along spacecraft +Z. The other simulates all 48 directions of a spacecraft-frame HEALPix grid at `nside=2`.
+
+```python
+import astropy.units as u
+from astropy.coordinates import UnitSphericalRepresentation
+from gdt_response_creator import generate_direction, generate_sky, load_config
+
+config = load_config("docs/examples/example.yaml")
+zenith = UnitSphericalRepresentation(lon=0 * u.deg, lat=90 * u.deg)
+direction_dir = generate_direction(config, "zenith", zenith, seed=42)
+catalog_dir = generate_sky(config, "sky-nside-2", nside=2, seed=42)
+```
+
+### Read a direction and predict counts
+
+After generation, GDT reads these files in an analysis environment with the response branch installed. Open the zenith simulation as a `ResponseMatrix` and fold a power law with photon index −1.5 and amplitude 0.01 photons cm⁻² s⁻¹ keV⁻¹ at 100 keV. The output is a count rate for each measured-energy channel.
+
+```python
+from pathlib import Path
+
+import astropy.units as u
+import matplotlib.pyplot as plt
+from gdt.core.response import InstrumentResponse
+from gdt.core.spectra.functions import PowerLaw
+
+detector = "SQD0"  # Sensitive detector in the example geometry
+model, params = PowerLaw(), [0.01, -1.5, 100.0]
+drm = InstrumentResponse.read_drm(Path("zenith") / "drm.h5", detector)
+zenith_rates = drm.fold_spectrum(model, params, method="integral")
+
+# Open the full sky, then select a native pixel for the same detector.
+with InstrumentResponse.open(Path("sky-nside-2") / "catalog" / "irf.h5") as response:
+    table = response.fold_spectrum(model, params, method="integral")
+    _, channel_edges = response.energy_edges(detector)
+    pixel_rates = table.rates[detector][0]
+
+fig, ax = plt.subplots(figsize=(7, 3.5), layout="constrained")
+edges = channel_edges.to_value(u.keV)
+ax.stairs(zenith_rates, edges, label="Spacecraft zenith")
+ax.stairs(pixel_rates, edges, label="HEALPix pixel 0")
+ax.set(xscale="log", xlabel="Measured energy (keV)",
+       ylabel="Count rate per channel (counts/s)")
+ax.legend()
+plt.show()
+```
+
+![Predicted SQD0 count rates for a zenith source and a source in pixel 0 of the example HEALPix grid](docs/examples/reader_counts.png)
+
+In the 30–60 keV readout channel the example predicts 81.4 counts/s at zenith and 47.8 counts/s in pixel 0. Multiply a channel rate by the detector's live exposure in seconds to predict its source counts at that direction. To study Monte Carlo uncertainties, open the per-direction histpy histogram as shown in the [worked notebook](docs/examples/create_response.ipynb).
+
 ## Simulation inputs and calibration
 
 [yayc](https://pypi.org/project/yayc/) reads the YAML and resolves the geometry relative to its location. Each `--override 'path:key=value'` updates an existing entry. See [the example configuration](docs/examples/example.yaml) for a starting point. Both incident energy edges and detector-specific channel edges are in keV. The YAML continuum parameters are full GDT model vectors, in their standard units, including the pivot. The creator uses the GDT photon integral of each source model to normalize each incident-energy bin. The per-bin flux values are part of the restart signature. Use a fresh output directory for products generated with the previous numerical integrals.

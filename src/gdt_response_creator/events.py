@@ -9,9 +9,18 @@ import astropy.units as u
 import numpy as np
 from histpy import Histogram
 
+__all__ = ["Hit", "Event", "open_simulation", "accumulate"]
+
 
 class Hit(NamedTuple):
-    """One Geomega sensitive-volume hit. Measured energy may include geometry noise."""
+    """One sensitive-volume readout from Geomega.
+
+    Attributes:
+        detector (str): Geomega detector name at the original hit position.
+        deposited_kev (float): Original energy deposit in keV.
+        measured_kev (float): Readout energy in keV, including geometry noise
+            when enabled.
+    """
 
     detector: str
     deposited_kev: float
@@ -20,7 +29,13 @@ class Hit(NamedTuple):
 
 @dataclass(frozen=True)
 class Event:
-    """Incident photon energy in keV and readout hits."""
+    """One triggered Cosima event.
+
+    Attributes:
+        incident_kev (float): Incident photon energy in keV.
+        hits (tuple of Hit): All readout hits, including hits in detectors
+            outside the configured response.
+    """
 
     incident_kev: float
     hits: tuple[Hit, ...]
@@ -28,7 +43,25 @@ class Event:
 
 @contextmanager
 def open_simulation(filename, geometry, *, seed=1, geometry_noise=True):
-    """Yield the observation duration and a streaming iterator over triggered events."""
+    """Open a native Cosima simulation as a context manager.
+
+    Args:
+        filename (str or pathlib.Path): Cosima event file, optionally compressed.
+        geometry (str or pathlib.Path): Geomega setup used by the simulation.
+        seed (int, optional): ROOT random seed for geometry noise. Default is 1.
+        geometry_noise (bool, optional): Apply the detector noise defined in the
+            geometry while reading hits. Default is True.
+
+    Yields:
+        tuple: Observation duration as an Astropy quantity in seconds and an
+        iterator of :class:`Event` objects. Consume the stream inside the
+        ``with`` block while the native file is open.
+
+    Raises:
+        ValueError: The geometry cannot be loaded or a hit cannot be assigned
+            to a detector.
+        OSError: The event file cannot be opened.
+    """
     import ROOT
 
     if "MEGALIB" not in os.environ:
@@ -101,11 +134,29 @@ def _calibrations(effects):
 
 
 def accumulate(events, energy, detectors, flux, duration, rng, *, expected_events=None):
-    """Return full and photopeak histograms with effective area in cm².
+    """Accumulate triggered hits into full and photopeak response matrices.
 
-    Input photon/channel energies are in keV. Hits receive 1/N_hits weight before
-    detector selection. Peak selection uses deposited energy before calibration.
-    Under-threshold hits are discarded and overflow belongs to the final channel.
+    Hits receive a weight of 1 divided by the total number of readout hits
+    in the event. Photopeak selection uses the original deposit. The channel
+    is set by the calibrated readout energy, with overflow in the final channel.
+    Each incident-energy row is normalized by the simulated fluence in that bin.
+
+    Args:
+        events (iterable of Event): Triggered events from :func:`open_simulation`.
+        energy (astropy.units.Quantity): Incident photon bin edges in keV.
+        detectors (dict): Detector names mapped to ``channels_kev`` edges and
+            an optional ordered ``effects`` list, as in the configuration.
+        flux (astropy.units.Quantity): Integrated incident flux in each photon
+            bin in photons cm⁻² s⁻¹, with photon counts represented by unity.
+        duration (astropy.units.Quantity): Simulated observation time.
+        rng (numpy.random.Generator): Random stream for the configured effects.
+        expected_events (int, optional): If supplied, verify this many
+            triggered events were read, including events with no readout hits.
+
+    Returns:
+        tuple of dict: Full and photopeak responses, respectively. Each maps
+        detector names to histpy histograms with axes ``energy`` and ``channels``
+        in keV, effective areas in cm² and sums of squared weights in cm⁴.
     """
     fluence = (duration * flux).to_value(1 / u.cm**2)
     if not (np.isfinite(duration.to_value(u.s)) and duration > 0 * u.s):

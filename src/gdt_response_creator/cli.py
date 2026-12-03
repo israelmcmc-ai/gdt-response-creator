@@ -6,8 +6,16 @@ from astropy.coordinates import UnitSphericalRepresentation
 
 from .generator import generate_direction, generate_sky, load_config
 
+__all__ = ["main"]
+
 
 def main(argv=None):
+    """Generate a direction or catalog and print its output directory.
+
+    Args:
+        argv (list of str, optional): Command-line arguments, excluding the
+            executable name. Omit to read the current process arguments.
+    """
     parser = argparse.ArgumentParser(description="Generate a far-field detector response with Cosima")
     parser.add_argument("config", help="yayc YAML configuration")
     parser.add_argument("output", help="Output directory")
