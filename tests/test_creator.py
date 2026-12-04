@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import os
 import subprocess
 from shutil import which
+from unittest.mock import Mock
 
 from astropy.coordinates import UnitSphericalRepresentation
 import astropy.units as u
@@ -113,19 +114,46 @@ def test_decimal_readouts_on_threshold_or_channel_boundary(edges, expected):
     assert_allclose(peak["A"].contents.value, [expected])
 
 
-def test_efficiency_rejects_readouts_and_preserves_deposit_truth():
-    detectors = {"A": {"channels_kev": [5, 25, 50, 100], "effects": [
-        {"type": "efficiency", "energy_kev": [20, 40], "probability": [0, 1]}]}}
+def test_efficiency_accepts_or_rejects_one_detector_pulse():
+    efficiency = {"type": "efficiency", "energy_kev": [20, 40], "probability": [0, 1]}
+    detector = {"channels_kev": [5, 25, 50, 100], "effects": [efficiency]}
+    detectors = {"A": detector, "B": detector}
     events = [
+        Event(100, (Hit("A", 60, 20), Hit("A", 40, 20))),
         Event(100, (Hit("A", 60, 40), Hit("A", 40, 12))),
         Event(100, (Hit("A", 60, 8), Hit("A", 40, 12))),
+        # Reject A's 20 keV pulse and accept B's 40 keV pulse in the same event.
+        Event(100, (Hit("A", 60, 20), Hit("B", 20, 20), Hit("B", 20, 20))),
     ]
     full, peak = accumulate(events, [90, 110] * u.keV, detectors,
                             [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
-    # The first photon deposited 100 keV but only 40 keV was read out.
-    # The second photon deposited 100 keV but produced no accepted readout.
-    assert_allclose(full["A"].contents.value, [[0, 1, 0]])
-    assert_allclose(peak["A"].contents.value, [[0, 1, 0]])
+    # Full absorption in A for the first three photons. The measured 40
+    # and 52 keV pulses are accepted, and the complete 20 keV pulse is rejected.
+    assert_allclose(full["A"].contents.value, [[0, 1, 1]])
+    assert_allclose(peak["A"].contents.value, [[0, 1, 1]])
+    assert_allclose(full["B"].contents.value, [[0, 1, 0]])
+    assert_allclose(peak["B"].contents.value, 0)
+
+
+def test_resolution_then_efficiency_use_the_summed_readout_before_threshold():
+    detectors = {"A": {"channels_kev": [60, 75, 100], "effects": [
+        {"type": "resolution", "coefficients": [0.5]},
+        {"type": "efficiency", "energy_kev": [50, 70], "probability": [0, 1]},
+    ]}}
+    event = Event(100, (Hit("A", 40, 20), Hit("A", 60, 30)))
+    rng = Mock()
+    rng.normal.return_value = 70
+    rng.random.return_value = 0.5
+
+    full, peak = accumulate([event], [90, 110] * u.keV, detectors,
+                            [1] / (u.s * u.cm**2), 1 * u.s, rng)
+    # Smear the 50 keV detector readout once. Its resulting 70 keV pulse
+    # passes efficiency and the channel threshold. Truth still totals 100 keV.
+    sigma = 50 * 0.5 / np.sqrt(8 * np.log(2))
+    rng.normal.assert_called_once_with(50, pytest.approx(sigma))
+    rng.random.assert_called_once_with()
+    assert_allclose(full["A"].contents.value, [[1, 0]])
+    assert_allclose(peak["A"].contents.value, [[1, 0]])
 
 
 def test_truth_includes_deposits_missing_from_geometry_readout():
@@ -239,15 +267,15 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("catalog", [False, True], ids=["direction", "catalog"])
-def test_legacy_per_hit_response_is_not_reused(tmp_path, monkeypatch, catalog):
+@pytest.mark.parametrize("version", [2, 3], ids=["weighted-hits", "per-hit-calibration"])
+def test_legacy_response_is_not_reused(tmp_path, monkeypatch, catalog, version):
     import gdt_response_creator.generator as generator
 
     config = load_config(EXAMPLE / "example.yaml", ["triggers=1"])
     energy = u.Quantity(config["photon_edges_kev"], u.keV)
     _, flux = source_spectrum(config["spectrum"], energy)
-    # Recreate the signature emitted by the previous per-hit algorithm,
-    # including the same source, flux, geometry, direction and random seed.
-    legacy = {"config": config.dump(sort_keys=True), "version": 2,
+    # Match all inputs except the response algorithm used to make the files.
+    legacy = {"config": config.dump(sort_keys=True), "version": version,
               "geometry_sha256": generator._geometry_digest(config.absolute_path(config["geometry"])),
               "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "seed": 1}
     if catalog:

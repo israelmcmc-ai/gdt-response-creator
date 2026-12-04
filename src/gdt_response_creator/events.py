@@ -41,8 +41,10 @@ class Event:
         deposits_kev (dict, optional): Original deposits in keV, grouped by
             detector before native readout selection. For constructed events,
             omitting this field uses the original energies in ``hits``.
-        has_energy_loss (bool): Positive energy is resolved in a native
-            escape, passive-deposit, or guard-ring record. Default is False.
+        has_energy_loss (bool): The simulation records positive energy in a
+            guard ring, passive material, or an escaping particle. An
+            instrumented guard ring is an optional readout around the main
+            sensitive region and can serve as a veto. Default is False.
     """
 
     incident_kev: float
@@ -52,9 +54,8 @@ class Event:
 
 
 def _has_energy_loss(event):
-    # These are the same guard-ring, passive and escape energy records Cosima
-    # uses in its SIM-file summaries. A passive scattering vertex alone is
-    # insufficient evidence for a deposit.
+    # Cosima reports guard-ring readout and energy left in passive material
+    # separately. Both account for energy outside the main detector pulse.
     if event.GetGuardRingEnergy() > 0 or event.GetEnergyDepositNotSensitiveMaterial() > 0:
         return True
     for index in range(event.GetNIAs()):
@@ -218,8 +219,10 @@ def _photopeak_detector(event):
 def accumulate(events, energy, detectors, flux, duration, rng, *, expected_events=None):
     """Accumulate triggered hits into full and photopeak response matrices.
 
-    Each detector contributes at most one count per event. Apply detector
-    effects to each surviving hit, then bin their summed readout energy.
+    Each detector contributes at most one count per event. Sum its hit
+    readout energies after native geometry processing. Apply the configured
+    effects in order to this pulse, then apply the channel threshold and
+    bin its calibrated energy. A rejected pulse contributes no count.
     Photopeak selection requires full deposition in a single detector before
     readout. Positive energy recorded in another detector, in a guard ring,
     in passive material, or escaping the geometry excludes the event from
@@ -269,20 +272,18 @@ def accumulate(events, energy, detectors, flux, duration, rng, *, expected_event
     for count, event in enumerate(events, start=1):
         readouts = defaultdict(list)
         for name, _, measured in event.hits:
-            if name not in full:
-                continue
-            for effect in effects[name]:
-                measured = effect(measured, rng)
-                if measured is None:
-                    break
-            if measured is not None:
+            if name in full:
                 readouts[name].append(measured)
 
         peak_detector = _photopeak_detector(event)
         for name, values in readouts.items():
             measured = fsum(values)
+            for effect in effects[name]:
+                measured = effect(measured, rng)
+                if measured is None:
+                    break
             lo, hi = limits[name]
-            if measured < lo:
+            if measured is None or measured < lo:
                 continue
             pending[name].append((event.incident_kev, min(measured, hi), name == peak_detector))
             if len(pending[name]) >= 4096:

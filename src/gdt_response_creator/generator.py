@@ -23,6 +23,9 @@ from .source import source_spectrum, write_source
 
 __all__ = ["generate_direction", "generate_sky", "load_config"]
 
+# Bump when response generation changes the scientific meaning of saved products.
+_RESPONSE_ALGORITHM_VERSION = 4
+
 
 def load_config(filename, overrides=()):
     """Read a Cosima response configuration and apply overrides in order.
@@ -87,11 +90,18 @@ def _geometry_digest(geometry):
 
 
 def _signature(config, geometry, flux, **parameters):
-    # Version 3 counts detector events. Earlier caches contain weighted hits.
+    """Identify compatible saved responses for a direction or sky catalog.
+
+    The digest in complete.json lets a repeated job reuse finished products
+    only when its inputs and response algorithm match. Version 3 applied the
+    configured effects to each hit. Version 4 applies them to one summed
+    pulse per detector per event.
+    """
     # Include the actual bin fluxes so a change in spectral integration also
     # invalidates both individual directions and assembled catalogs.
     data = {"config": config.dump(sort_keys=True), "geometry_sha256": _geometry_digest(geometry),
-            "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "version": 3, **parameters}
+            "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(),
+            "version": _RESPONSE_ALGORITHM_VERSION, **parameters}
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
