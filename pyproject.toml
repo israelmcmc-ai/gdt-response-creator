@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gdt-response-creator"
+version = "0.1.0"
+description = "Create far-field detector response matrices with MEGAlib and Gamma-ray Data Tools"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["astro-gdt @ git+https://github.com/israelmcmc-ai/gdt-core.git@feature/response-localization", "astropy>=6", "histpy>=2", "yayc", "numpy", "healpy"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+examples = ["jupyter", "matplotlib", "mhealpy>=0.3.7"]
+
+[project.scripts]
+gdt-response-creator = "gdt_response_creator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
