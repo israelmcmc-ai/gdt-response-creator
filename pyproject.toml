@@ -14,7 +14,7 @@ dependencies = ["astro-gdt @ git+https://github.com/israelmcmc-ai/gdt-core.git@f
 
 [project.optional-dependencies]
 test = ["pytest"]
-examples = ["jupyter", "matplotlib"]
+examples = ["jupyter", "matplotlib", "mhealpy>=0.3.7"]
 
 [project.scripts]
 gdt-response-creator = "gdt_response_creator.cli:main"
