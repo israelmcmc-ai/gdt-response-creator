@@ -1,4 +1,6 @@
 from contextlib import contextmanager
+from hashlib import sha256
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -67,17 +69,111 @@ def test_mono_source_requires_illuminated_bin(params):
         source_spectrum({"model": "Mono", "parameters": params}, [20, 50, 100] * u.keV)
 
 
-def test_weighting_overflow_photopeak_and_variance():
+def test_detector_weights_overflow_and_fluence_normalization():
     detectors = {"A": {"channels_kev": [20, 50, 90]}, "B": {"channels_kev": [2, 70]}}
-    events = [Event(40, (Hit("A", 40, 40), Hit("other", 3, 3))),
-              Event(80, (Hit("B", 30, 30), Hit("A", 140, 140))),
+    events = [Event(40, (Hit("A", 40, 40),)),
+              Event(80, (Hit("B", 30, 30), Hit("A", 50, 140))),
               Event(80, (Hit("A", 12, 12),)), Event(80, ())]
     full, peak = accumulate(events, [20, 60, 120] * u.keV, detectors,
                             [2, 1] / (u.s * u.cm**2), 2 * u.s, np.random.default_rng(1))
-    assert_allclose(full["A"].contents.to_value(u.cm**2), [[1/8, 0], [0, 1/4]])
-    assert_allclose(full["B"].contents.to_value(u.cm**2), [[0], [1/4]])
-    assert_allclose(peak["A"].sumw2.contents.to_value(u.cm**4), [[1/64, 0], [0, 0]])
-    assert_allclose(full["A"].sumw2.contents.value, [[1/64, 0], [0, 1/16]])
+    # Both detectors get one count in the 80 keV incident row.
+    assert_allclose(full["A"].contents.to_value(u.cm**2), [[1/4, 0], [0, 1/2]])
+    assert_allclose(full["B"].contents.to_value(u.cm**2), [[0], [1/2]])
+    assert_allclose(peak["A"].sumw2.contents.to_value(u.cm**4), [[1/16, 0], [0, 0]])
+    assert_allclose(full["A"].sumw2.contents.value, [[1/16, 0], [0, 1/4]])
+    assert_allclose(peak["B"].contents.value, 0)
+
+
+def test_sum_hits_by_detector_before_threshold_and_channel_assignment():
+    detectors = {name: {"channels_kev": [20, 40, 80, 150]} for name in ("A", "B")}
+    events = [
+        # Two subthreshold readouts reach the inclusive threshold together.
+        # Their summed truth is a full-energy deposit in A.
+        Event(100, (Hit("A", 45, 8), Hit("A", 55, 12))),
+        # A measures 100 keV, but 40 keV of the truth went to B.
+        Event(100, (Hit("A", 40, 70), Hit("B", 40, 40), Hit("A", 20, 30))),
+        # Counts below threshold in separate detectors cannot be combined.
+        Event(100, (Hit("A", 75, 10), Hit("B", 25, 15))),
+    ]
+    full, peak = accumulate(events, [90, 110] * u.keV, detectors,
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    assert_allclose(full["A"].contents.value, [[1, 0, 1]])
+    assert_allclose(peak["A"].contents.value, [[1, 0, 0]])
+    assert_allclose(full["B"].contents.value, [[0, 1, 0]])
+    assert_allclose(peak["B"].contents.value, 0)
+
+
+@pytest.mark.parametrize("edges, expected", [([1, 2], [1]), ([0, 1, 2], [0, 1])])
+def test_decimal_readouts_on_threshold_or_channel_boundary(edges, expected):
+    # Ten serialized 0.1 keV hits form a single measured 1 keV pulse.
+    event = Event(1, (Hit("A", 0.1, 0.1),) * 10)
+    full, peak = accumulate([event], [0.5, 2] * u.keV, {"A": {"channels_kev": edges}},
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    assert_allclose(full["A"].contents.value, [expected])
+    assert_allclose(peak["A"].contents.value, [expected])
+
+
+def test_efficiency_rejects_readouts_and_preserves_deposit_truth():
+    detectors = {"A": {"channels_kev": [5, 25, 50, 100], "effects": [
+        {"type": "efficiency", "energy_kev": [20, 40], "probability": [0, 1]}]}}
+    events = [
+        Event(100, (Hit("A", 60, 40), Hit("A", 40, 12))),
+        Event(100, (Hit("A", 60, 8), Hit("A", 40, 12))),
+    ]
+    full, peak = accumulate(events, [90, 110] * u.keV, detectors,
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    # The first photon deposited 100 keV but only 40 keV was read out.
+    # The second photon deposited 100 keV but produced no accepted readout.
+    assert_allclose(full["A"].contents.value, [[0, 1, 0]])
+    assert_allclose(peak["A"].contents.value, [[0, 1, 0]])
+
+
+def test_truth_includes_deposits_missing_from_geometry_readout():
+    detectors = {"A": {"channels_kev": [10, 50, 90]}, "B": {"channels_kev": [10, 50, 90]}}
+    readout = (Hit("A", 40, 35),)
+    events = [
+        # The geometry removed one A hit from readout, but all of its truth
+        # was deposited in A. The pulse belongs in the 35 keV channel.
+        Event(100, readout, deposits_kev={"A": (40, 60)}),
+        # Energy lost in an unconfigured detector precludes a photopeak in A.
+        Event(100, readout, deposits_kev={"A": (40,), "other": (60,)}),
+        # A fully absorbed photon without an accepted readout yields no pulse.
+        Event(100, (), deposits_kev={"B": (100,)}),
+    ]
+    full, peak = accumulate(events, [90, 110] * u.keV, detectors,
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    assert_allclose(full["A"].contents.value, [[2, 0]])
+    assert_allclose(peak["A"].contents.value, [[1, 0]])
+    assert_allclose(full["B"].contents.value, 0)
+    assert_allclose(peak["B"].contents.value, 0)
+
+
+@pytest.mark.parametrize("deposits,other,expected_peak", [
+    ((50., 49.999491), 0., 1),  # within 0.0005 + 2 * 0.000005 keV
+    ((50., 49.999487), 0., 0),  # falls outside even with two rounded hits
+    ((99.999491,), 0., 0),      # same total but only one hit was rounded
+    ((100.,), 0.000004, 1),     # indistinguishable from zero at hit precision
+    ((100.,), 0.000006, 0),     # a resolved deposit in an unconfigured detector
+    ((99.5,), 0., 0),           # incomplete absorption within 1% of 100 keV
+])
+def test_photopeak_tolerance_tracks_native_energy_precision(deposits, other, expected_peak):
+    hits = tuple(Hit("A", energy, energy) for energy in deposits) + (Hit("other", other, other),)
+    event = Event(100, hits)
+    full, peak = accumulate([event], [90, 110] * u.keV, {"A": {"channels_kev": [10, 120]}},
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    assert full["A"].contents.value.item() == 1
+    assert peak["A"].contents.value.item() == expected_peak
+
+
+def test_recorded_energy_loss_vetoes_photopeak_despite_rounding():
+    # At the file precision this pulse is consistent with full absorption,
+    # but the simulation independently recorded energy going elsewhere.
+    pulse = (Hit("A", 99.9998, 80),)
+    events = [Event(100, pulse), Event(100, pulse, has_energy_loss=True)]
+    full, peak = accumulate(events, [90, 110] * u.keV, {"A": {"channels_kev": [10, 120]}},
+                            [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(1))
+    assert full["A"].contents.value.item() == 2
+    assert peak["A"].contents.value.item() == 1
 
 
 def test_calibration_and_reproducibility():
@@ -88,7 +184,7 @@ def test_calibration_and_reproducibility():
             {"type": "efficiency", "energy_kev": [1, 100], "probability": [0, 0]}]},
     }
     def run():
-        events = [Event(80, (Hit("A", 80, 80), Hit("B", 80, 80)))] * 100
+        events = [Event(80, (Hit("A", 80, 80),)), Event(80, (Hit("B", 80, 80),))] * 100
         return accumulate(events, [10, 100] * u.keV, detectors,
                           [1] / (u.s * u.cm**2), 1 * u.s, np.random.default_rng(18))
     full, peak = run()
@@ -142,6 +238,41 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
     assert len(source_files) == 13
 
 
+@pytest.mark.parametrize("catalog", [False, True], ids=["direction", "catalog"])
+def test_legacy_per_hit_response_is_not_reused(tmp_path, monkeypatch, catalog):
+    import gdt_response_creator.generator as generator
+
+    config = load_config(EXAMPLE / "example.yaml", ["triggers=1"])
+    energy = u.Quantity(config["photon_edges_kev"], u.keV)
+    _, flux = source_spectrum(config["spectrum"], energy)
+    # Recreate the signature emitted by the previous per-hit algorithm,
+    # including the same source, flux, geometry, direction and random seed.
+    legacy = {"config": config.dump(sort_keys=True), "version": 2,
+              "geometry_sha256": generator._geometry_digest(config.absolute_path(config["geometry"])),
+              "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "seed": 1}
+    if catalog:
+        legacy.update(nside=1, ordering="ring")
+        # Pixel generation has its own cache check; isolate the assembled catalog.
+        monkeypatch.setattr(generator, "generate_direction", lambda config, path, direction, *, seed: path)
+        directory = tmp_path / "catalog"
+        products = ["irf.h5", "irf_peak.h5"]
+    else:
+        legacy.update(longitude=ZENITH.lon.rad, latitude=ZENITH.lat.rad, keep_events=False)
+        directory = tmp_path / "direction"
+        products = ["drm.h5", "drm_peak.h5"]
+    directory.mkdir()
+    for name in products:
+        (directory / name).touch()
+    signature = sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+    (directory / "complete.json").write_text(json.dumps({"signature": signature}))
+
+    with pytest.raises(FileExistsError):
+        if catalog:
+            generate_sky(config, tmp_path, nside=1)
+        else:
+            generate_direction(config, directory, ZENITH)
+
+
 def test_partial_run_never_marked_complete(tmp_path, monkeypatch):
     import gdt_response_creator.generator as generator
     monkeypatch.setattr(generator.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1))
@@ -154,13 +285,23 @@ def test_partial_run_never_marked_complete(tmp_path, monkeypatch):
 def test_recorded_cosima_stream():
     pytest.importorskip("ROOT")
     with open_simulation(Path(__file__).parent / "data/recorded.sim.gz",
-                         EXAMPLE / "geometry/BurstCube.geo.setup") as (duration, iterator):
+                         EXAMPLE / "geometry/BurstCube.geo.setup", seed=42) as (duration, iterator):
         events = list(iterator)
     assert len(events) == 30
     assert duration.to_value(u.s) == pytest.approx(.041783815)
     assert events[0].incident_kev == pytest.approx(292.177)
     assert events[0].hits[0][0] == "SQD3"
     assert events[0].hits[0][1] == pytest.approx(292.17727)
+    assert events[0].deposits_kev["SQD3"] == pytest.approx((292.17727,))
+    # The file has one raw deposit per event. The geometry rejects two of
+    # the readouts for this seed; the corresponding deposits remain available.
+    assert sum(not event.hits for event in events) == 2
+    for event in events:
+        assert sum(len(energies) for energies in event.deposits_kev.values()) == 1
+    # Positive ESCP mother-particle energies appear in the recorded file at
+    # these one-based event IDs (161.842, 32.294 and 347.651 keV).
+    assert not events[0].has_energy_loss
+    assert all(events[i - 1].has_energy_loss for i in (11, 14, 15))
 
 
 @pytest.mark.skipif(not os.environ.get("MEGALIB") or not which("cosima"), reason="requires activated Cosima")

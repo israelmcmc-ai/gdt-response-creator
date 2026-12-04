@@ -66,7 +66,7 @@ plt.show()
 
 ![Predicted SQD0 count rates for a zenith source and a source in pixel 0 of the example HEALPix grid](docs/examples/reader_counts.png)
 
-In the 30–60 keV readout channel the example predicts 81.4 counts/s at zenith and 47.8 counts/s in pixel 0. Multiply a channel rate by the detector's live exposure in seconds to predict its source counts at that direction. To study Monte Carlo uncertainties, open the per-direction histpy histogram as shown in the [worked notebook](docs/examples/create_response.ipynb).
+In the 30–60 keV readout channel the example predicts 82.7 counts/s at zenith and 47.8 counts/s in pixel 0. Multiply a channel rate by the detector's live exposure in seconds to predict its source counts at that direction. To study Monte Carlo uncertainties, open the per-direction histpy histogram as shown in the [worked notebook](docs/examples/create_response.ipynb).
 
 ## Simulation inputs and calibration
 
@@ -90,7 +90,7 @@ gdt-response-creator docs/examples/example.yaml line-120 --direction 0 90 --seed
 
 The creator keeps the YAML order `[energy, flux]`. When calling GDT directly, pass `[flux, energy]`, for example `Mono().integrate([7, 120], (120, 240))`.
 
-By default the MEGAlib reader applies detector noise defined in the geometry. Set `geometry_noise: false` to use original hit energies. Each detector may also define an ordered `effects` list. An efficiency curve accepts or rejects hits by linear interpolation with constant endpoint extrapolation. Resolution draws a Gaussian deviate with relative FWHM equal to the square root of the sum of cᵢ² / Eᶦ, with E in keV. Choose the two calibration stages according to the instrument model.
+By default the MEGAlib reader applies detector noise defined in the geometry. Set `geometry_noise: false` to use original hit energies. Geometry trigger conditions still apply. Each detector may also define an ordered `effects` list. An efficiency curve accepts or rejects individual readout hits by linear interpolation with constant endpoint extrapolation. Resolution draws a Gaussian deviate with relative FWHM equal to the square root of the sum of cᵢ² / Eᶦ, with E in keV. These effects run on each surviving hit before the creator sums the readouts for a detector.
 
 ```yaml
 effects:
@@ -100,7 +100,14 @@ effects:
 
 ## Products and normalization
 
-A direction contains histpy HDF5 files `drm.h5` and `drm_peak.h5`, with one named histogram per configured detector and axes `energy` and `channels`. The full histogram weights each retained hit by 1 divided by the event's number of readout hits, including hits in other detectors. Peak selection uses the original deposit before energy smearing, within 1% plus 0.01 keV of the incident energy. Recorded energies above the final edge go in the highest channel. Sub-threshold energies are discarded. Each incident-energy row is divided by the simulated photon flux in that bin times the simulation duration. Histpy stores the sum of squared weights scaled by the square of this factor in cm⁴.
+A direction contains histpy HDF5 files `drm.h5` and `drm_peak.h5`, with one named histogram per configured detector and axes `energy` and `channels`.
+
+- **Full response.** For each triggered event, sum the accepted readout energies separately in each detector. Each detector whose sum reaches its first channel contributes one count in the channel containing that sum. Energies at or above the final channel edge go in the highest channel. A photon that scatters between two detectors can contribute one count to each.
+- **Photopeak response.** A detector contributes one count when it passes the same readout selection and absorbs the full incident energy. Its original deposits are summed before readout losses or smearing. A resolvable positive deposit in any other detector, including one outside the configured response, excludes the event from the photopeak. Recorded energy in passive material or a guard ring, or carried away by an escaping particle, also excludes it. For the default Cosima ASCII precision, the incident energy and a sum of *n* deposits can differ by up to 0.0005 + *n* × 0.000005 keV from rounding, plus floating-point roundoff. An energy loss below that allowance can be indistinguishable from full absorption if it also rounds to zero in the detailed loss records. The measured-energy sum determines the output channel.
+
+Each incident-energy row is divided by the simulated fluence in that bin, the incident flux times the simulation duration. Histpy stores the effective area in cm² and the sum of squared event weights after normalization in cm⁴. Regenerate both products in a fresh directory when migrating from the hit-weighted responses.
+
+In the seeded zenith example, 288 of the 300 triggered events produce accepted readouts. Two of those photons register in two detectors, giving 290 detector counts in total. SQD0 records 81 counts, including 69 photopeak counts.
 
 The full-sky products under `catalog/` are `irf.h5` and `irf_peak.h5`. GDT's `InstrumentResponse` writer assembles them in HEALPix order from the completed directions. Open them in a core-only environment with `InstrumentResponse.open(path)`.
 

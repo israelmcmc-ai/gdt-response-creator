@@ -1,6 +1,8 @@
 """Streaming MEGAlib input and detector response accumulation."""
-from contextlib import contextmanager
+from collections import defaultdict
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from math import fsum, ulp
 from pathlib import Path
 import os
 from typing import NamedTuple
@@ -34,11 +36,32 @@ class Event:
     Attributes:
         incident_kev (float): Incident photon energy in keV.
         hits (tuple of Hit): All readout hits, including hits in detectors
-            outside the configured response.
+            outside the configured response. These hits have passed native
+            geometry noise, threshold, and event-trigger selection.
+        deposits_kev (dict, optional): Original deposits in keV, grouped by
+            detector before native readout selection. For constructed events,
+            omitting this field uses the original energies in ``hits``.
+        has_energy_loss (bool): Positive energy is resolved in a native
+            escape, passive-deposit, or guard-ring record. Default is False.
     """
 
     incident_kev: float
     hits: tuple[Hit, ...]
+    deposits_kev: dict[str, tuple[float, ...]] | None = None
+    has_energy_loss: bool = False
+
+
+def _has_energy_loss(event):
+    # These are the same guard-ring, passive and escape energy records Cosima
+    # uses in its SIM-file summaries. A passive scattering vertex alone is
+    # insufficient evidence for a deposit.
+    if event.GetGuardRingEnergy() > 0 or event.GetEnergyDepositNotSensitiveMaterial() > 0:
+        return True
+    for index in range(event.GetNIAs()):
+        interaction = event.GetIAAt(index)
+        if str(interaction.GetProcess()) == "ESCP" and interaction.GetMotherEnergy() > 0:
+            return True
+    return False
 
 
 @contextmanager
@@ -46,7 +69,9 @@ def open_simulation(filename, geometry, *, seed=1, geometry_noise=True):
     """Open a native Cosima simulation as a context manager.
 
     Args:
-        filename (str or pathlib.Path): Cosima event file, optionally compressed.
+        filename (str or pathlib.Path): Cosima ASCII event file, optionally
+            compressed. The photopeak rounding allowance in :func:`accumulate`
+            uses Cosima's default fixed-decimal text format.
         geometry (str or pathlib.Path): Geomega setup used by the simulation.
         seed (int, optional): ROOT random seed for geometry noise. Default is 1.
         geometry_noise (bool, optional): Apply the detector noise defined in the
@@ -58,8 +83,9 @@ def open_simulation(filename, geometry, *, seed=1, geometry_noise=True):
         ``with`` block while the native file is open.
 
     Raises:
-        ValueError: The geometry cannot be loaded or a hit cannot be assigned
-            to a detector.
+        ValueError: The file is binary, the geometry cannot be loaded, a hit
+            cannot be assigned to a detector, or the native event IDs do not
+            match between truth and readout.
         OSError: The event file cannot be opened.
     """
     import ROOT
@@ -73,31 +99,56 @@ def open_simulation(filename, geometry, *, seed=1, geometry_noise=True):
     detector_geometry = ROOT.MDGeometryQuest()
     if not detector_geometry.ScanSetupFile(str(geometry)):
         raise ValueError(f"Unable to load geometry {geometry}")
-    detector_geometry.ActivateNoising(geometry_noise)
-    ROOT.gRandom.SetSeed(int(seed))
-    simulation = ROOT.MFileEventsSim(detector_geometry)
-    if not simulation.Open(str(filename)):
-        raise OSError(f"Unable to open {filename}")
-    try:
-        clock = simulation.GetObservationTime()
+
+    def hits_from(event):
+        for index in range(event.GetNHTs()):
+            hit = event.GetHTAt(index)
+            detector = detector_geometry.GetDetector(hit.GetOriginalPosition())
+            if not detector:
+                raise ValueError(f"Unmapped detector at hit {index} in {filename}")
+            yield str(detector.GetName()), hit
+
+    def next_event(reader, noise, analyze):
+        detector_geometry.ActivateNoising(noise)
+        event = reader.GetNextEvent(analyze)
+        if event:
+            # MFileEventsSim transfers ownership of each new event to its caller.
+            ROOT.SetOwnership(event, True)
+        return event
+
+    # Noise can remove an HT during parsing, and native trigger analysis can
+    # clear all readout hits. Read the same event before and after these steps.
+    with ExitStack() as files:
+        truth_reader = ROOT.MFileEventsSim(detector_geometry)
+        readout_reader = ROOT.MFileEventsSim(detector_geometry)
+        for reader in (truth_reader, readout_reader):
+            if not reader.Open(str(filename)):
+                raise OSError(f"Unable to open {filename}")
+            files.callback(reader.Close)
+        if truth_reader.IsBinary():
+            raise ValueError("Expected a Cosima ASCII event file with original hit energies")
+        clock = readout_reader.GetObservationTime()
         duration = clock.GetInternalSeconds() * u.s + clock.GetInternalNanoSeconds() * u.ns
+        ROOT.gRandom.SetSeed(int(seed))
 
         def events():
-            while event := simulation.GetNextEvent():
-                # MFileEventsSim transfers ownership of each new MSimEvent to its caller.
-                ROOT.SetOwnership(event, True)
-                hits = []
-                for index in range(event.GetNHTs()):
-                    hit = event.GetHTAt(index)
-                    detector = detector_geometry.GetDetector(hit.GetOriginalPosition())
-                    if not detector:
-                        raise ValueError(f"Unmapped detector at hit {index} in {filename}")
-                    hits.append(Hit(str(detector.GetName()), hit.GetOriginalEnergy(), hit.GetEnergy()))
-                yield Event(event.GetICEnergy(), tuple(hits))
+            while True:
+                truth = next_event(truth_reader, noise=False, analyze=False)
+                readout = next_event(readout_reader, noise=geometry_noise, analyze=True)
+                if not truth and not readout:
+                    return
+                if not truth or not readout or truth.GetID() != readout.GetID():
+                    raise ValueError(f"Cosima truth and readout event IDs differ in {filename}")
+                deposits = defaultdict(list)
+                for name, hit in hits_from(truth):
+                    deposits[name].append(hit.GetOriginalEnergy())
+                hits = tuple(Hit(name, hit.GetOriginalEnergy(), hit.GetEnergy())
+                             for name, hit in hits_from(readout))
+                yield Event(truth.GetICEnergy(), hits,
+                            {name: tuple(values) for name, values in deposits.items()},
+                            has_energy_loss=_has_energy_loss(truth))
 
         yield duration.to(u.s), events()
-    finally:
-        simulation.Close()
 
 
 def _calibrations(effects):
@@ -133,13 +184,49 @@ def _calibrations(effects):
     return sequence
 
 
+# Cosima's default ASCII output rounds IA incident energy to 3 decimal
+# places and HT deposited energy to 5 decimal places, in keV.
+_HALF_INCIDENT_STEP = 0.0005
+_HALF_DEPOSIT_STEP = 0.000005
+
+
+def _photopeak_detector(event):
+    if event.has_energy_loss:
+        return None
+    deposits = event.deposits_kev
+    if deposits is None:
+        deposits = defaultdict(list)
+        for name, deposited, _ in event.hits:
+            deposits[name].append(deposited)
+
+    # A positive deposit in another detector proves the photon shared its
+    # energy, even if the incident-energy rounding interval covers the loss.
+    occupied = [name for name, values in deposits.items()
+                if any(value > _HALF_DEPOSIT_STEP for value in values)]
+    if len(occupied) != 1:
+        return None
+    name = occupied[0]
+    values = deposits[name]
+    total = fsum(values)
+    # Half of the last stored digit for each operand, plus floating-point
+    # roundoff for the sum and its comparison at a rounding boundary.
+    allowance = (_HALF_INCIDENT_STEP + len(values) * _HALF_DEPOSIT_STEP
+                 + ulp(total) + ulp(event.incident_kev))
+    return name if abs(total - event.incident_kev) <= allowance else None
+
+
 def accumulate(events, energy, detectors, flux, duration, rng, *, expected_events=None):
     """Accumulate triggered hits into full and photopeak response matrices.
 
-    Hits receive a weight of 1 divided by the total number of readout hits
-    in the event. Photopeak selection uses the original deposit. The channel
-    is set by the calibrated readout energy, with overflow in the final channel.
-    Each incident-energy row is normalized by the simulated fluence in that bin.
+    Each detector contributes at most one count per event. Apply detector
+    effects to each surviving hit, then bin their summed readout energy.
+    Photopeak selection requires full deposition in a single detector before
+    readout. Positive energy recorded in another detector, in a guard ring,
+    in passive material, or escaping the geometry excludes the event from
+    the photopeak. The energy comparison allows for rounding in Cosima's
+    default ASCII output (0.0005 keV for the incident photon and 0.000005 keV
+    per deposit) and floating-point roundoff. Each incident-energy row is
+    normalized by the simulated fluence in that bin.
 
     Args:
         events (iterable of Event): Triggered events from :func:`open_simulation`.
@@ -171,27 +258,33 @@ def accumulate(events, energy, detectors, flux, duration, rng, *, expected_event
     # Fill histpy in batches to amortize named-axis and unit dispatch for long simulations.
     pending = {name: [] for name in detectors}
     def flush(name):
-        incident, measured, weights, photopeak = np.asarray(pending[name]).T
-        full[name].fill(incident * u.keV, measured * u.keV, weight=weights)
+        incident, measured, photopeak = np.asarray(pending[name]).T
+        full[name].fill(incident * u.keV, measured * u.keV)
         mask = photopeak.astype(bool)
         if mask.any():
-            peak[name].fill(incident[mask] * u.keV, measured[mask] * u.keV, weight=weights[mask])
+            peak[name].fill(incident[mask] * u.keV, measured[mask] * u.keV)
         pending[name].clear()
 
     count = 0
     for count, event in enumerate(events, start=1):
-        for name, deposited, measured in event.hits:
+        readouts = defaultdict(list)
+        for name, _, measured in event.hits:
             if name not in full:
                 continue
             for effect in effects[name]:
                 measured = effect(measured, rng)
                 if measured is None:
                     break
+            if measured is not None:
+                readouts[name].append(measured)
+
+        peak_detector = _photopeak_detector(event)
+        for name, values in readouts.items():
+            measured = fsum(values)
             lo, hi = limits[name]
-            if measured is None or measured < lo:
+            if measured < lo:
                 continue
-            photopeak = abs(deposited - event.incident_kev) <= 0.01 + 0.01 * abs(event.incident_kev)
-            pending[name].append((event.incident_kev, min(measured, hi), 1 / len(event.hits), photopeak))
+            pending[name].append((event.incident_kev, min(measured, hi), name == peak_detector))
             if len(pending[name]) >= 4096:
                 flush(name)
     if expected_events is not None and count != expected_events:

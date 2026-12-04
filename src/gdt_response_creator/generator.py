@@ -87,10 +87,11 @@ def _geometry_digest(geometry):
 
 
 def _signature(config, geometry, flux, **parameters):
-    # The GDT spectrum implementation can change between resumptions. These
-    # are the actual per-bin fluxes used to normalize the simulated counts.
+    # Version 3 counts detector events. Earlier caches contain weighted hits.
+    # Include the actual bin fluxes so a change in spectral integration also
+    # invalidates both individual directions and assembled catalogs.
     data = {"config": config.dump(sort_keys=True), "geometry_sha256": _geometry_digest(geometry),
-            "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "version": 2, **parameters}
+            "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "version": 3, **parameters}
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -107,7 +108,10 @@ def _destination(path, signature, products):
                     and all((path / item).is_file() for item in products)):
                 yield None
                 return
-            raise FileExistsError(f"{path} contains incomplete output or a different configuration")
+            raise FileExistsError(
+                f"{path} contains incomplete or incompatible response products. "
+                "Use a new output directory for this generation."
+            )
         with TemporaryDirectory(dir=path.parent, prefix=f".{path.name}-") as staging:
             work = Path(staging)
             yield work
