@@ -284,24 +284,42 @@ def test_partial_run_never_marked_complete(tmp_path, monkeypatch):
 @pytest.mark.skipif(not os.environ.get("MEGALIB"), reason="requires activated MEGAlib")
 def test_recorded_cosima_stream():
     pytest.importorskip("ROOT")
-    with open_simulation(Path(__file__).parent / "data/recorded.sim.gz",
-                         EXAMPLE / "geometry/BurstCube.geo.setup", seed=42) as (duration, iterator):
-        events = list(iterator)
-    assert len(events) == 30
-    assert duration.to_value(u.s) == pytest.approx(.041783815)
-    assert events[0].incident_kev == pytest.approx(292.177)
-    assert events[0].hits[0][0] == "SQD3"
-    assert events[0].hits[0][1] == pytest.approx(292.17727)
-    assert events[0].deposits_kev["SQD3"] == pytest.approx((292.17727,))
-    # The file has one raw deposit per event. The geometry rejects two of
-    # the readouts for this seed; the corresponding deposits remain available.
-    assert sum(not event.hits for event in events) == 2
-    for event in events:
+    filename = Path(__file__).parent / "data/recorded.sim.gz"
+    geometry = EXAMPLE / "geometry/BurstCube.geo.setup"
+
+    def read(*, geometry_noise, seed):
+        with open_simulation(filename, geometry, geometry_noise=geometry_noise,
+                             seed=seed) as (duration, iterator):
+            assert duration.to_value(u.s) == pytest.approx(.041783815)
+            return list(iterator)
+
+    reference = read(geometry_noise=False, seed=1)
+    assert len(reference) == 30
+    assert reference[0].incident_kev == pytest.approx(292.177)
+    assert reference[0].hits[0].deposited_kev == pytest.approx(292.17727)
+    # The four hit positions in the fixture map to the four scintillators.
+    for event_id, detector in [(1, "SQD3"), (2, "SQD1"), (3, "SQD2"), (10, "SQD0")]:
+        event = reference[event_id - 1]
+        assert event.hits[0].detector == detector
+        assert event.deposits_kev[detector] == (event.hits[0].deposited_kev,)
+    for event in reference:
         assert sum(len(energies) for energies in event.deposits_kev.values()) == 1
+    # These raw SQD0 deposits are below the geometry's 10 keV trigger threshold.
+    for event_id, deposit in [(14, 2.36059), (15, 3.46912)]:
+        event = reference[event_id - 1]
+        assert event.hits == ()
+        assert event.deposits_kev["SQD0"] == pytest.approx((deposit,))
     # Positive ESCP mother-particle energies appear in the recorded file at
     # these one-based event IDs (161.842, 32.294 and 347.651 keV).
-    assert not events[0].has_energy_loss
-    assert all(events[i - 1].has_energy_loss for i in (11, 14, 15))
+    assert not reference[0].has_energy_loss
+    assert all(reference[i - 1].has_energy_loss for i in (11, 14, 15))
+
+    for seed in (1, 42, 137):
+        noisy = read(geometry_noise=True, seed=seed)
+        for actual, expected in zip(noisy, reference, strict=True):
+            assert actual.incident_kev == expected.incident_kev
+            assert actual.deposits_kev == expected.deposits_kev
+            assert actual.has_energy_loss == expected.has_energy_loss
 
 
 @pytest.mark.skipif(not os.environ.get("MEGALIB") or not which("cosima"), reason="requires activated Cosima")
