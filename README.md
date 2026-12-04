@@ -1,6 +1,6 @@
 # gdt-response-creator
 
-How many counts would a gamma-ray source produce in your detector? The answer depends on the photons’ energies, where they arrive from, and how much energy the detector records. A **detector response** connects those quantities. This package uses MEGAlib to simulate photons passing through a model of your instrument and build its response.
+This package uses [MEGAlib](https://megalibtoolkit.com/) to simulate photons passing through a model of your instrument and build its response. A detector response encodes the effective area and energy distributuon, and allows you to predict the expected counts given a source position and spectrum. This is used for both localization and spectral fit analyses.
 
 ## What you can do
 
@@ -20,10 +20,12 @@ cd gdt-response-creator
 python -m pip install -e '.[examples]'
 ```
 
+NOTE: this is a temporary workaround while the code for the instrument response handling is merged into the main gdt-core branch.
+
 ## Tutorial
 
 Simulate a four-detector instrument, plot its effective collecting area across the sky at 100 keV, and predict count rates for a power-law spectrum. [Create and inspect a detector response](docs/examples/create_response.ipynb)
 
 ## Provenance
 
-The response-generation method and the tutorial’s test geometry come from the BurstCube project’s bc-tools package. You can supply your own instrument geometry and calibration. [bc-tools source](https://gitlab.com/burstcube/bc-tools/-/tree/c849285aca3dbc3788879d4c03a2d9852fca82b2) · [MIT license](LICENSE)
+The response-generation method and the tutorial’s test geometry come from the BurstCube project’s bc-tools package. You can supply your own instrument geometry and calibration. [bc-tools source](https://gitlab.com/burstcube/bc-tools/-/tree/c849285aca3dbc3788879d4c03a2d9852fca82b2) ·
