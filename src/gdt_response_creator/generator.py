@@ -3,6 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from functools import partial
 from hashlib import sha256
+from importlib.metadata import version
 from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,9 +23,6 @@ from .events import accumulate, open_simulation
 from .source import source_spectrum, write_source
 
 __all__ = ["generate_direction", "generate_sky", "load_config"]
-
-# Bump when response generation changes the scientific meaning of saved products.
-_RESPONSE_ALGORITHM_VERSION = 4
 
 
 def load_config(filename, overrides=()):
@@ -90,18 +88,12 @@ def _geometry_digest(geometry):
 
 
 def _signature(config, geometry, flux, **parameters):
-    """Identify compatible saved responses for a direction or sky catalog.
-
-    The digest in complete.json lets a repeated job reuse finished products
-    only when its inputs and response algorithm match. Version 3 applied the
-    configured effects to each hit. Version 4 applies them to one summed
-    pulse per detector per event.
-    """
+    """Identify saved responses made with the same inputs and creator release."""
     # Include the actual bin fluxes so a change in spectral integration also
     # invalidates both individual directions and assembled catalogs.
     data = {"config": config.dump(sort_keys=True), "geometry_sha256": _geometry_digest(geometry),
             "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(),
-            "version": _RESPONSE_ALGORITHM_VERSION, **parameters}
+            "creator_version": version("gdt-response-creator"), **parameters}
     return sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -135,7 +127,7 @@ def generate_direction(config, output, direction, *, seed=1, keep_events=False):
     Args:
         config (yayc.Configurator): Simulation settings from :func:`load_config`.
         output (str or pathlib.Path): Directory for this direction. A completed
-            simulation with matching inputs can be reused.
+            simulation from the same creator release with matching inputs can be reused.
         direction (UnitSphericalRepresentation or SkyCoord): Scalar Astropy
             source direction in spacecraft axes. Longitude is azimuth and
             latitude is elevation. A SkyCoord must use GDT's SpacecraftFrame
@@ -152,7 +144,7 @@ def generate_direction(config, output, direction, *, seed=1, keep_events=False):
 
     Raises:
         FileExistsError: The output directory contains incomplete products
-            or products generated with different inputs.
+            or products generated with different inputs or another creator release.
         RuntimeError: Cosima failed or did not produce one simulation file.
     """
     if not isinstance(direction, UnitSphericalRepresentation):
@@ -234,7 +226,7 @@ def generate_sky(config, output, *, nside, pixels=None, workers=1, seed=1, order
 
     Raises:
         FileExistsError: An existing pixel or catalog has incomplete products
-            or was generated with different inputs.
+            or was generated with different inputs or another creator release.
     """
     if ordering not in ("ring", "nested") or not hp.isnsideok(nside, nest=ordering == "nested"):
         raise ValueError("Specify a valid nside and ring or nested ordering")

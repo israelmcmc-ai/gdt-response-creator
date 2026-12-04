@@ -1,6 +1,4 @@
 from contextlib import contextmanager
-from hashlib import sha256
-import json
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -248,12 +246,25 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
 
     generate_sky(config, tmp_path / "grid", nside=1, pixels=[3, 5])
     catalog = generate_sky(config, tmp_path / "grid", nside=1)
+    assert generate_sky(config, tmp_path / "grid", nside=1) == catalog
     assert len(source_files) == 13
     from gdt.core.response import InstrumentResponse
     with InstrumentResponse.open(catalog / "irf.h5") as response:
         assert response.npix == 12
         assert_allclose(response.get_drm("SQD0", pix=3).matrix,
                         Histogram.open(tmp_path / "grid/pixel-3/drm.h5", name="SQD0").contents.value)
+
+    # An installed release change invalidates the previous direction and catalog.
+    with monkeypatch.context() as upgrade:
+        installed_version = Mock(return_value="999.0+test")
+        upgrade.setattr(generator, "version", installed_version)
+        with pytest.raises(FileExistsError, match="zenith"):
+            generate_direction(config, tmp_path / "zenith", ZENITH, seed=42)
+        # Supply the completed pixels directly to exercise the catalog check.
+        upgrade.setattr(generator, "generate_direction", lambda config, path, direction, *, seed: path)
+        with pytest.raises(FileExistsError, match=str(catalog)):
+            generate_sky(config, tmp_path / "grid", nside=1)
+        installed_version.assert_called_with("gdt-response-creator")
 
     # A changed bin integral invalidates old products even with the same YAML.
     def revised_integral(specification, energy):
@@ -264,41 +275,6 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         generate_sky(config, tmp_path / "grid", nside=1)
     assert len(source_files) == 13
-
-
-@pytest.mark.parametrize("catalog", [False, True], ids=["direction", "catalog"])
-@pytest.mark.parametrize("version", [2, 3], ids=["weighted-hits", "per-hit-calibration"])
-def test_legacy_response_is_not_reused(tmp_path, monkeypatch, catalog, version):
-    import gdt_response_creator.generator as generator
-
-    config = load_config(EXAMPLE / "example.yaml", ["triggers=1"])
-    energy = u.Quantity(config["photon_edges_kev"], u.keV)
-    _, flux = source_spectrum(config["spectrum"], energy)
-    # Match all inputs except the response algorithm used to make the files.
-    legacy = {"config": config.dump(sort_keys=True), "version": version,
-              "geometry_sha256": generator._geometry_digest(config.absolute_path(config["geometry"])),
-              "flux_per_bin": flux.to_value(1 / (u.cm**2 * u.s)).tolist(), "seed": 1}
-    if catalog:
-        legacy.update(nside=1, ordering="ring")
-        # Pixel generation has its own cache check; isolate the assembled catalog.
-        monkeypatch.setattr(generator, "generate_direction", lambda config, path, direction, *, seed: path)
-        directory = tmp_path / "catalog"
-        products = ["irf.h5", "irf_peak.h5"]
-    else:
-        legacy.update(longitude=ZENITH.lon.rad, latitude=ZENITH.lat.rad, keep_events=False)
-        directory = tmp_path / "direction"
-        products = ["drm.h5", "drm_peak.h5"]
-    directory.mkdir()
-    for name in products:
-        (directory / name).touch()
-    signature = sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
-    (directory / "complete.json").write_text(json.dumps({"signature": signature}))
-
-    with pytest.raises(FileExistsError):
-        if catalog:
-            generate_sky(config, tmp_path, nside=1)
-        else:
-            generate_direction(config, directory, ZENITH)
 
 
 def test_partial_run_never_marked_complete(tmp_path, monkeypatch):
