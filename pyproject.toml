@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["astro-gdt @ git+https://github.com/israelmcmc-ai/gdt-core.git@feature/response-localization", "astropy>=6", "histpy>=2", "yayc", "numpy", "healpy"]
+dependencies = ["astro-gdt @ git+https://github.com/israelmcmc-ai/gdt-core.git@48a27507bbc918aa3de65bf9e2858888c16b369f", "astropy>=6", "histpy>=2", "yayc", "numpy", "healpy"]
 
 [project.optional-dependencies]
 test = ["pytest"]

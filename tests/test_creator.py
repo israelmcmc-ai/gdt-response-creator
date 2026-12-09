@@ -248,11 +248,13 @@ def test_restart_and_source_identity(tmp_path, monkeypatch):
     catalog = generate_sky(config, tmp_path / "grid", nside=1)
     assert generate_sky(config, tmp_path / "grid", nside=1) == catalog
     assert len(source_files) == 13
-    from gdt.core.response import InstrumentResponse
-    with InstrumentResponse.open(catalog / "irf.h5") as response:
-        assert response.npix == 12
-        assert_allclose(response.get_drm("SQD0", pix=3).matrix,
-                        Histogram.open(tmp_path / "grid/pixel-3/drm.h5", name="SQD0").contents.value)
+    from gdt.core.response.instrument import InstrumentResponse
+    for suffix in ("", "_peak"):
+        with InstrumentResponse.open(catalog / f"irf{suffix}.h5") as response:
+            grid = response.grid
+            assert grid.npix == 12 and grid.ordering == "ring"
+            saved = Histogram.open(tmp_path / f"grid/pixel-3/drm{suffix}.h5", name="SQD0")
+            assert_allclose(grid.get_drm("SQD0", pix=3).matrix, saved.contents.to_value(u.cm**2))
 
     # An installed release change invalidates the previous direction and catalog.
     with monkeypatch.context() as upgrade:

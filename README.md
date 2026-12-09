@@ -12,15 +12,15 @@ This package uses [MEGAlib](https://megalibtoolkit.com/) to simulate photons pas
 
 Use Python 3.11 or later on Linux or macOS. Install and activate MEGAlib with Cosima, Geant4 data, and Python bindings for ROOT. In that environment, check that `cosima --help` runs and `python -c 'import ROOT'` succeeds. [MEGAlib installation guide](https://github.com/zoglauer/megalib#installation)
 
-Install the creator and its tutorial dependencies from the development branch. This also installs the compatible version of GDT core.
+Install the creator and its tutorial dependencies. The package automatically installs the GDT core revision used to write and read its response catalogs.
 
 ```sh
-git clone --branch feature/megalib-response-creation https://github.com/israelmcmc-ai/gdt-response-creator.git
+git clone https://github.com/israelmcmc-ai/gdt-response-creator.git
 cd gdt-response-creator
 python -m pip install -e '.[examples]'
 ```
 
-This installation step is a temporary workaround until the main branch of gdt-core includes the instrument response code.
+Read an all-sky catalog with `InstrumentResponse.open()` from `gdt.core.response.instrument`. Its `grid` provides the response matrix at each simulated direction.
 
 ## Tutorial
 

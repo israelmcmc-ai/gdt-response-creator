@@ -222,7 +222,7 @@ def generate_sky(config, output, *, nside, pixels=None, workers=1, seed=1, order
         pathlib.Path: With ``pixels`` supplied, the parent output directory.
         For a full sky, the ``catalog`` subdirectory containing ``irf.h5``
         (full response) and ``irf_peak.h5`` (photopeak response). Read either
-        file with :meth:`gdt.core.response.InstrumentResponse.open`.
+        file with :meth:`gdt.core.response.instrument.InstrumentResponse.open`.
 
     Raises:
         FileExistsError: An existing pixel or catalog has incomplete products
@@ -247,7 +247,7 @@ def generate_sky(config, output, *, nside, pixels=None, workers=1, seed=1, order
             directories = list(pool.map(job, ids))
     if pixels is not None:
         return output
-    from gdt.core.response import InstrumentResponse
+    from gdt.core.response.instrument import InstrumentResponse
     geometry, energy, _ = _setup(config)
     _, flux = source_spectrum(config["spectrum"], energy)
     signature = _signature(config, geometry, flux, nside=nside, seed=seed, ordering=ordering)
